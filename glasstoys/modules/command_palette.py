@@ -95,29 +95,60 @@ class Result:
 
 
 class FileIndex:
-    """Background index of file and folder names under the configured roots."""
+    """Background index of file and folder names under the configured roots.
+
+    Built lazily (the first time the palette opens) and refreshed only when it is stale and the
+    palette is being used, so an idle GlassToys never crawls the disk. The crawl runs at the
+    lowest CPU priority and yields regularly so it never competes with the desktop.
+    """
 
     SKIP = {"node_modules", "__pycache__", ".git", ".cache", "venv", ".venv", "site-packages", "target", "build",
             "dist", ".gradle", ".m2", ".npm", ".cargo", ".rustup", "snap", ".local", ".mozilla", ".config"}
+    MAX_AGE = 900          # seconds before an index counts as stale
+    YIELD_EVERY = 64       # directories scanned between short pauses
 
     def __init__(self):
         self.entries = []
         self.lock = threading.Lock()
         self.building = False
         self.built_at = 0
+        self.roots = None
+
+    def stale(self, roots):
+        return self.roots != list(roots) or time.time() - self.built_at > self.MAX_AGE
+
+    def ensure(self, roots):
+        """Build or refresh the index if it is missing, stale or for other folders."""
+        if self.stale(roots):
+            self.build(roots)
+
+    def clear(self):
+        with self.lock:
+            self.entries = []
+        self.built_at = 0
+        self.roots = None
 
     def build(self, roots, limit=250000, depth=7):
         if self.building:
             return
         self.building = True
+        roots = list(roots)
 
         def work():
+            try:
+                os.nice(19)     # Linux: lowers only this thread, not the GTK main loop
+            except OSError:
+                pass
             out = []
+            scanned = 0
             for root in roots:
                 root = os.path.expanduser(root)
                 stack = [(root, 0)]
                 while stack and len(out) < limit:
                     d, lvl = stack.pop()
+                    scanned += 1
+                    if scanned % self.YIELD_EVERY == 0:
+                        time.sleep(0.005)   # release the GIL so the UI stays smooth
                     try:
                         with os.scandir(d) as it:
                             for e in it:
@@ -136,8 +167,9 @@ class FileIndex:
             with self.lock:
                 self.entries = out
             self.built_at = time.time()
+            self.roots = roots
             self.building = False
-        threading.Thread(target=work, daemon=True).start()
+        threading.Thread(target=work, daemon=True, name="glasstoys-file-index").start()
 
     def search(self, q, limit=12):
         q = q.lower().strip()
@@ -547,7 +579,8 @@ class CommandPalette(Module):
             Group("Search", [
                 Choice("engine", "Web search engine", "duckduckgo", options=[(k, v[0]) for k, v in ENGINES.items()]),
                 Switch("search_files", "Search file names", True, "Indexes names (not contents) of files in the "
-                       "folders below. The index refreshes every 15 minutes."),
+                       "folders below, the first time you open the palette. It refreshes in the background, "
+                       "at most every 15 minutes and only while you use the palette."),
                 Lines("file_roots", "Folders to index", ["~"], "One per line.", when={"search_files": True}, height=60),
                 Switch("include_windows", "Include open windows in results", True),
                 Switch("paste_emoji", "Paste emoji into the active app", True, "Otherwise they're only copied."),
@@ -570,25 +603,23 @@ class CommandPalette(Module):
         ]
 
     def start(self):
-        if self.s("search_files"):
-            self.files.build(self.s("file_roots") or ["~"])
-        self._reindex = GLib.timeout_add_seconds(900, self._periodic)
+        pass    # the file index is built on first use, not at login
 
     def stop(self):
-        if getattr(self, "_reindex", 0):
-            GLib.source_remove(self._reindex)
+        self.files.clear()
         if self.palette is not None:
             self.palette.destroy()
             self.palette = None
 
-    def _periodic(self):
-        if self.s("search_files"):
-            self.files.build(self.s("file_roots") or ["~"])
-        return True
+    def _file_roots(self):
+        return self.s("file_roots") or ["~"]
 
     def on_setting(self, key, value):
-        if key in ("search_files", "file_roots") and self.s("search_files"):
-            self.files.build(self.s("file_roots") or ["~"])
+        if key in ("search_files", "file_roots"):
+            if not self.s("search_files"):
+                self.files.clear()
+            elif self.files.built_at:      # only rebuild an index that is already in use
+                self.files.build(self._file_roots())
         if key == "single_click" and self.palette is not None:
             self.palette.list.set_activate_on_single_click(value)
 
@@ -1202,5 +1233,7 @@ class CommandPalette(Module):
         elif self.palette.get_visible():
             self.palette.close_palette()
             return True
+        if self.s("search_files"):
+            self.files.ensure(self._file_roots())
         self.palette.open(text)
         return True
