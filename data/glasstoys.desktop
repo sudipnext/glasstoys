@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=GlassToys
+GenericName=Desktop utilities
+Comment=PowerToys-style utilities in a Liquid Glass style: launcher, colour picker, OCR, advanced paste and more
+Exec=glasstoys settings
+Icon=glasstoys
+Terminal=false
+Categories=Utility;GTK;
+Keywords=powertoys;launcher;color;picker;ocr;paste;emoji;zoom;awake;disk;workspaces;
+StartupWMClass=glasstoys

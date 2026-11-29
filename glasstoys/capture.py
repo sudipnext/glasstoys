@@ -1,0 +1,190 @@
+"""Screen capture, monitor geometry and the blur used for glass backdrops."""
+
+import os
+import urllib.parse
+
+import gi
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+import cairo
+from gi.repository import Gdk, GdkPixbuf, Gio
+
+try:
+    from PIL import Image, ImageEnhance, ImageFilter
+except ImportError:          # Pillow is optional: fall back to a scale-down blur
+    Image = None
+
+
+def screen_size():
+    s = Gdk.Screen.get_default()
+    return s.get_width(), s.get_height()
+
+
+def monitors():
+    """List of dicts: x, y, width, height, primary, name, index."""
+    d = Gdk.Display.get_default()
+    out = []
+    for i in range(d.get_n_monitors()):
+        m = d.get_monitor(i)
+        g = m.get_geometry()
+        out.append(dict(index=i, x=g.x, y=g.y, width=g.width, height=g.height, primary=m.is_primary(),
+                        name=m.get_model() or f"Display {i + 1}", scale=m.get_scale_factor(),
+                        workarea=m.get_workarea()))
+    out.sort(key=lambda m: (m["x"], m["y"]))
+    for n, m in enumerate(out):
+        m["number"] = n + 1
+    return out
+
+
+def pointer_position():
+    seat = Gdk.Display.get_default().get_default_seat()
+    _, x, y = seat.get_pointer().get_position()
+    return x, y
+
+
+def monitor_at(x, y):
+    for m in monitors():
+        if m["x"] <= x < m["x"] + m["width"] and m["y"] <= y < m["y"] + m["height"]:
+            return m
+    return monitors()[0]
+
+
+def monitor_at_pointer():
+    return monitor_at(*pointer_position())
+
+
+def grab(x=0, y=0, w=None, h=None):
+    """Capture a screen rectangle (whole X screen by default) as a GdkPixbuf."""
+    root = Gdk.get_default_root_window()
+    if w is None:
+        w, h = root.get_width(), root.get_height()
+    return Gdk.pixbuf_get_from_window(root, int(x), int(y), int(w), int(h))
+
+
+def pixbuf_to_surface(pb):
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, pb.get_width(), pb.get_height())
+    cr = cairo.Context(surf)
+    Gdk.cairo_set_source_pixbuf(cr, pb, 0, 0)
+    cr.paint()
+    return surf
+
+
+def pixbuf_to_pil(pb):
+    mode = "RGBA" if pb.get_has_alpha() else "RGB"
+    return Image.frombuffer(mode, (pb.get_width(), pb.get_height()), pb.get_pixels(), "raw", mode,
+                            pb.get_rowstride(), 1)
+
+
+def pil_to_surface(im):
+    im = im.convert("RGBA")
+    data = bytearray(im.tobytes("raw", "BGRa"))
+    stride = cairo.ImageSurface.format_stride_for_width(cairo.FORMAT_ARGB32, im.width)
+    if stride != im.width * 4:
+        rows = [data[i * im.width * 4:(i + 1) * im.width * 4] + bytes(stride - im.width * 4)
+                for i in range(im.height)]
+        data = bytearray(b"".join(rows))
+    return cairo.ImageSurface.create_for_data(data, cairo.FORMAT_ARGB32, im.width, im.height, stride)
+
+
+def pil_to_pixbuf(im):
+    im = im.convert("RGBA")
+    data = im.tobytes()
+    from gi.repository import GLib
+    return GdkPixbuf.Pixbuf.new_from_bytes(GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, True, 8,
+                                           im.width, im.height, im.width * 4)
+
+
+class Backdrop:
+    """A blurred, down-scaled copy of some screen area, drawn back at screen coordinates."""
+
+    def __init__(self, surface, scale, origin=(0, 0)):
+        self.surface = surface
+        self.scale = scale
+        self.origin = origin       # screen coordinates of the surface's top-left pixel
+
+    def paint(self, cr, screen_x, screen_y):
+        """Paint so that the backdrop lines up with the screen, given the screen position
+        of the cairo context's (0, 0)."""
+        cr.save()
+        cr.translate(self.origin[0] - screen_x, self.origin[1] - screen_y)
+        cr.scale(1 / self.scale, 1 / self.scale)
+        cr.set_source_surface(self.surface, 0, 0)
+        cr.get_source().set_filter(cairo.FILTER_BILINEAR)
+        cr.get_source().set_extend(cairo.EXTEND_PAD)
+        cr.paint()
+        cr.restore()
+
+
+def blur(pb, radius=28, saturation=1.6, brightness=1.0, scale=0.25, origin=(0, 0)):
+    """Make a Backdrop from a pixbuf: shrink, gaussian blur, boost colour ("vibrancy")."""
+    w, h = max(1, int(pb.get_width() * scale)), max(1, int(pb.get_height() * scale))
+    if Image is not None:
+        im = pixbuf_to_pil(pb).convert("RGB").resize((w, h), Image.BILINEAR)
+        im = im.filter(ImageFilter.GaussianBlur(max(1.0, radius * scale)))
+        if saturation != 1.0:
+            im = ImageEnhance.Color(im).enhance(saturation)
+        if brightness != 1.0:
+            im = ImageEnhance.Brightness(im).enhance(brightness)
+        return Backdrop(pil_to_surface(im), scale, origin)
+    # no Pillow: repeated bilinear down/up-scaling approximates a blur well enough
+    small = pb.scale_simple(max(1, w // 4), max(1, h // 4), GdkPixbuf.InterpType.BILINEAR)
+    small = small.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR)
+    return Backdrop(pixbuf_to_surface(small), scale, origin)
+
+
+def screen_backdrop(rect=None, **kw):
+    """Blurred capture of the screen (or of `rect` = (x, y, w, h)) as it looks right now."""
+    if rect is None:
+        sw, sh = screen_size()
+        rect = (0, 0, sw, sh)
+    pb = grab(*rect)
+    if pb is None:
+        return None
+    return blur(pb, origin=(rect[0], rect[1]), **kw)
+
+
+_wallpaper_cache = {}
+
+
+def wallpaper_path(dark=True):
+    try:
+        s = Gio.Settings.new("org.gnome.desktop.background")
+        uri = s.get_string("picture-uri-dark" if dark else "picture-uri") or s.get_string("picture-uri")
+    except Exception:
+        return None
+    if not uri:
+        return None
+    path = urllib.parse.unquote(urllib.parse.urlparse(uri).path) if uri.startswith("file:") else uri
+    return path if os.path.isfile(path) and not path.endswith(".xml") else None
+
+
+def wallpaper_backdrop(dark=True):
+    """Blurred desktop wallpaper scaled to cover the screen, for long-lived windows."""
+    path = wallpaper_path(dark)
+    sw, sh = screen_size()
+    key = (path, sw, sh)
+    if key in _wallpaper_cache:
+        return _wallpaper_cache[key]
+    bd = None
+    if path:
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file(path)
+            k = max(sw / pb.get_width(), sh / pb.get_height())
+            nw, nh = int(pb.get_width() * k) + 1, int(pb.get_height() * k) + 1
+            pb = pb.scale_simple(nw, nh, GdkPixbuf.InterpType.BILINEAR)
+            pb = pb.new_subpixbuf((nw - sw) // 2, (nh - sh) // 2, sw, sh)
+            bd = blur(pb, radius=60, saturation=1.5, brightness=0.9 if dark else 1.05, scale=0.125)
+        except Exception:
+            bd = None
+    _wallpaper_cache.clear()
+    _wallpaper_cache[key] = bd
+    return bd
+
+
+def pixel_at(pb, x, y):
+    """(r, g, b) of a pixbuf pixel."""
+    n = pb.get_n_channels()
+    data = pb.get_pixels()
+    off = y * pb.get_rowstride() + x * n
+    return data[off], data[off + 1], data[off + 2]

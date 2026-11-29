@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "glasstoys"
+version = "1.0.0"
+description = "PowerToys-style utilities for the Linux desktop, in a Liquid Glass style"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "sudipnext" }]
+requires-python = ">=3.10"
+keywords = ["powertoys", "gnome", "gtk", "launcher", "color-picker", "ocr", "emoji", "productivity"]
+classifiers = [
+    "Environment :: X11 Applications :: GTK",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Desktop Environment :: Gnome",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Homepage = "https://github.com/sudipnext/glasstoys"
+Issues = "https://github.com/sudipnext/glasstoys/issues"
+
+[project.scripts]
+glasstoys = "glasstoys.__main__:main"
+
+[tool.setuptools]
+packages = ["glasstoys", "glasstoys.modules"]
