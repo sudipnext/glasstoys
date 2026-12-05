@@ -9,12 +9,16 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gio, GLib, Wnck
 
+from . import gshell
+
 Wnck.set_client_type(Wnck.ClientType.PAGER)     # our move/resize requests count as user actions
 
 NORMAL_TYPES = (Wnck.WindowType.NORMAL, Wnck.WindowType.DIALOG, Wnck.WindowType.UTILITY)
 
 
 def screen():
+    if gshell.active():             # GNOME Wayland: the Shell Bridge sees every window, not just X11 ones
+        return gshell.screen()
     s = Wnck.Screen.get_default()
     s.force_update()
     return s
@@ -117,6 +121,11 @@ def _index_desktop_files():
 def desktop_app_for(win, x11=None):
     """Best-guess Gio.DesktopAppInfo for a window (WM_CLASS, then executable name)."""
     idx = _desktop_index or _index_desktop_files()
+    app_id = win.get_app_id() if hasattr(win, "get_app_id") else ""
+    if app_id:                      # GNOME already knows which app owns the window
+        info = Gio.DesktopAppInfo.new(app_id)
+        if info is not None:
+            return info
     candidates = []
     inst, grp = (win.get_class_instance_name() or "").lower(), (win.get_class_group_name() or "").lower()
     candidates += [grp, inst]

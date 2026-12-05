@@ -1,0 +1,8 @@
+{
+  "uuid": "glasstoys@sudipnext.github.io",
+  "name": "GlassToys Shell Bridge",
+  "description": "Lets the GlassToys utilities work on GNOME Wayland: screen capture, pointer, typing, window placement and input events, offered over D-Bus to the GlassToys daemon only.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "url": "https://github.com/sudipnext/glasstoys",
+  "version": 1
+}

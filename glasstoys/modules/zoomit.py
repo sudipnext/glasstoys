@@ -15,7 +15,7 @@ gi.require_version("PangoCairo", "1.0")
 import cairo
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango, PangoCairo
 
-from .. import capture, glass, tray, util
+from .. import capture, glass, gshell, tray, util
 from ..overlay import RegionSelector, ScreenOverlay, draw_pill
 from .base import Action, Choice, Color, Group, Info, Module, Number, Path, Slider, Switch, Text
 
@@ -98,12 +98,17 @@ class ZoomOverlay(ScreenOverlay):
         if self.mode in ("draw", "type") and self.toolbar:
             self._paint_toolbar(cr)
 
-    def paint_scene(self, cr):
+    def paint_scene(self, cr, export=False):
         z = max(1.0, self.zoom)
         if self.board:
             cr.set_source_rgb(*((1, 1, 1) if self.board == "white" else (0.07, 0.07, 0.08)))
             cr.paint()
+        elif self.frozen is not None and not export:
+            # GNOME Wayland: the compositor zooms the frozen frame shown beneath this window
+            self.frozen.set_view(z, self.view[0], self.view[1], smooth=self.filter == cairo.FILTER_GOOD)
         else:
+            if self.frozen is not None:
+                self.frozen.ensure(self.view[0], self.view[1], self.sw / z + 1, self.sh / z + 1)
             cr.save()
             cr.scale(z, z)
             cr.translate(-self.view[0], -self.view[1])
@@ -166,6 +171,9 @@ class ZoomOverlay(ScreenOverlay):
             (x1, y1), (x2, y2) = it["a"], it["b"]
             x, y, w, h = int(min(x1, x2)), int(min(y1, y2)), int(abs(x2 - x1)), int(abs(y2 - y1))
             if w > 2 and h > 2:
+                if self.frozen is not None:
+                    z = max(1.0, self.zoom)
+                    self.frozen.ensure(self.view[0] + x / z, self.view[1] + y / z, w / z + 1, h / z + 1)
                 block = 14
                 small = cairo.ImageSurface(cairo.FORMAT_ARGB32, max(1, w // block), max(1, h // block))
                 sc = cairo.Context(small)
@@ -384,7 +392,7 @@ class ZoomOverlay(ScreenOverlay):
     def render(self):
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, self.sw, self.sh)
         cr = cairo.Context(surf)
-        self.paint_scene(cr)
+        self.paint_scene(cr, export=True)
         return surf
 
     def copy_image(self):
@@ -414,7 +422,7 @@ class ZoomOverlay(ScreenOverlay):
 
 class BreakTimer(ScreenOverlay):
     def __init__(self, m):
-        super().__init__(m.app, cursor="default")
+        super().__init__(m.app, cursor="default", shot=False)
         self.m = m
         self.total = int(m.s("break_minutes")) * 60
         self.start = time.monotonic()
@@ -422,7 +430,8 @@ class BreakTimer(ScreenOverlay):
         bg = m.s("break_background")
         self.bg = None
         if bg == "faded":
-            self.bg = capture.blur(self.shot, radius=40, saturation=1.2, brightness=0.55, scale=0.2)
+            pb, k = capture.grab_scaled(0.25)
+            self.bg = capture.blur(pb, radius=40, saturation=1.2, brightness=0.55, scale=0.2, src_scale=k)
         elif bg == "image" and m.s("break_image") and os.path.exists(os.path.expanduser(m.s("break_image"))):
             try:
                 pb = GdkPixbuf.Pixbuf.new_from_file(os.path.expanduser(m.s("break_image")))
@@ -538,9 +547,15 @@ class Recorder:
 
     @property
     def active(self):
-        return self.proc is not None
+        return self.proc is not None or self.shell_video is not None
+
+    shell_video = None          # GNOME Wayland: file GNOME Shell's screencaster is writing
+    audio_proc = None
+    audio_file = None
 
     def start(self, rect=None):
+        if gshell.active():
+            return self._start_shell(rect)
         if not shutil.which("ffmpeg"):
             self.m.osd("FFmpeg isn't installed", "sudo apt install ffmpeg", icon="dialog-warning-symbolic", gradient="orange")
             return
@@ -579,6 +594,105 @@ class Recorder:
         self.m.osd("Recording", "Press the shortcut again or click the red dot to stop",
                    icon="media-record-symbolic", gradient="red")
 
+    def _start_shell(self, rect):
+        """Record with GNOME Shell's own screencaster (the only way on Wayland); FFmpeg then
+        converts it to MP4 or GIF and mixes in sound recorded alongside."""
+        bridge = gshell.Bridge.get()
+        folder = os.path.expanduser(self.m.s("rec_folder") or "~/Videos")
+        os.makedirs(folder, exist_ok=True)
+        stamp = f"{datetime.datetime.now():%Y-%m-%d %H.%M.%S}"
+        fmt = self.m.s("rec_format")
+        self.final = os.path.join(folder, f"Recording {stamp}.{fmt}")
+        x = y = w = h = 0
+        if rect:
+            x, y = bridge.to_stage(rect[0], rect[1])
+            w, h = bridge.to_stage(rect[2], rect[3])
+            w, h = w - w % 2, h - h % 2
+        try:
+            ok, filename = bridge.call("ScreencastStart", "(iiiisib)",
+                                       (x, y, w, h, os.path.join(folder, f".glasstoys-recording-{stamp}"),
+                                        int(self.m.s("rec_fps")), True), timeout=10000)
+        except Exception as e:
+            ok, filename = False, str(e)
+        if not ok:
+            self.m.osd("Recording failed", "GNOME couldn't start a screen recording", icon="dialog-warning-symbolic",
+                       gradient="orange")
+            return
+        self.shell_video = filename
+        audio = self.m.s("rec_audio") if fmt == "mp4" else "none"
+        if audio != "none" and shutil.which("ffmpeg") and shutil.which("pactl"):
+            dev = "default"
+            if audio == "system":
+                sink = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True).stdout.strip()
+                dev = f"{sink}.monitor" if sink else "default"
+            self.audio_file = os.path.join(folder, f".glasstoys-recording-{stamp}.m4a")
+            self.audio_proc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "pulse", "-i", dev,
+                                                "-c:a", "aac", "-b:a", "160k", self.audio_file],
+                                               stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.DEVNULL)
+        self.started = time.monotonic()
+        self.icon = tray.TrayIcon("glasstoys-recording", "Recording", self._paint_icon,
+                                  lambda: [tray.MenuItem("Stop recording", self.stop)], on_activate=self.stop)
+        self.icon.set_tooltip("Recording", "Click to stop")
+        self.icon.start()
+        self.m.osd("Recording", "Press the shortcut again or click the red dot to stop",
+                   icon="media-record-symbolic", gradient="red")
+
+    def _stop_shell(self):
+        video, self.shell_video = self.shell_video, None
+        if self.icon:
+            self.icon.stop()
+            self.icon = None
+        try:
+            gshell.Bridge.get().call("ScreencastStop", timeout=10000)
+        except Exception as e:
+            print("[glasstoys] stopping the screencast failed:", e, flush=True)
+        audio = None
+        if self.audio_proc is not None:
+            try:
+                self.audio_proc.communicate(b"q", timeout=5)
+            except subprocess.TimeoutExpired:
+                self.audio_proc.terminate()
+            self.audio_proc = None
+            audio, self.audio_file = self.audio_file, None
+        dur = time.monotonic() - self.started
+        fmt = os.path.splitext(self.final)[1].lstrip(".")
+        if not shutil.which("ffmpeg"):
+            # keep GNOME's own file (WebM or MP4) under the final name
+            self.final = os.path.splitext(self.final)[0] + os.path.splitext(video)[1]
+            GLib.timeout_add(500, lambda: (os.path.exists(video) and os.replace(video, self.final),
+                                           self._saved(dur), False)[2])
+            return
+        scale = float(self.m.s("rec_scale"))
+        if fmt == "gif":
+            self.m.osd("Making the GIF…", icon="content-loading-symbolic", timeout=6000)
+            vf = "fps=15,scale=iw*min(1\\,960/iw):-1:flags=lanczos"
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", video, "-vf",
+                   f"{vf},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a", self.final]
+        else:
+            self.m.osd("Saving the recording…", icon="content-loading-symbolic", timeout=6000)
+            cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", video]
+            if audio and os.path.exists(audio):
+                cmd += ["-i", audio, "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-shortest"]
+            if scale < 0.999:
+                cmd += ["-vf", f"scale=trunc(iw*{scale}/2)*2:trunc(ih*{scale}/2)*2"]
+            cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart", self.final]
+
+        def convert():
+            for _ in range(50):          # the screencaster finishes writing just after it stops
+                if os.path.exists(video) and os.path.getsize(video) > 0:
+                    break
+                time.sleep(0.1)
+            return subprocess.run(cmd, capture_output=True)
+
+        def done(_r, _e):
+            for f in (video, audio):
+                if f and os.path.exists(f):
+                    os.unlink(f)
+            self._saved(dur)
+        util.run_async(convert, done)
+
     @staticmethod
     def _paint_icon(cr):
         cr.arc(12, 12, 7, 0, 6.3)
@@ -590,6 +704,8 @@ class Recorder:
         cr.stroke()
 
     def stop(self):
+        if self.shell_video is not None:
+            return self._stop_shell()
         if self.proc is None:
             return
         proc, self.proc = self.proc, None

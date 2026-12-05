@@ -10,6 +10,8 @@ gi.require_version("GdkPixbuf", "2.0")
 import cairo
 from gi.repository import Gdk, GdkPixbuf, Gio
 
+from . import gshell
+
 try:
     from PIL import Image, ImageEnhance, ImageFilter
 except ImportError:          # Pillow is optional: fall back to a scale-down blur
@@ -38,6 +40,8 @@ def monitors():
 
 
 def pointer_position():
+    if gshell.active():             # Xwayland only knows the pointer while it's over an X11 window
+        return gshell.Bridge.get().pointer()[:2]
     seat = Gdk.Display.get_default().get_default_seat()
     _, x, y = seat.get_pointer().get_position()
     return x, y
@@ -56,10 +60,43 @@ def monitor_at_pointer():
 
 def grab(x=0, y=0, w=None, h=None):
     """Capture a screen rectangle (whole X screen by default) as a GdkPixbuf."""
+    if gshell.active():
+        if w is None:
+            w, h = screen_size()
+        return gshell.Bridge.get().screenshot(int(x), int(y), int(w), int(h))
     root = Gdk.get_default_root_window()
     if w is None:
         w, h = root.get_width(), root.get_height()
     return Gdk.pixbuf_get_from_window(root, int(x), int(y), int(w), int(h))
+
+
+def grab_scaled(scale, rect=None):
+    """A smaller capture for thumbnails and blurred backdrops: (pixbuf, actual scale).
+    On Wayland the shell renders it at the small size directly, which is far cheaper."""
+    if rect is None:
+        sw, sh = screen_size()
+        rect = (0, 0, sw, sh)
+    x, y, w, h = (int(v) for v in rect)
+    if gshell.active():
+        pb = gshell.Bridge.get().screenshot(x, y, w, h, scale=scale)
+        return pb, pb.get_width() / max(1, w)
+    pb = grab(x, y, w, h)
+    if pb is None or scale >= 0.999:
+        return pb, 1.0
+    sw, sh = max(1, int(w * scale)), max(1, int(h * scale))
+    return pb.scale_simple(sw, sh, GdkPixbuf.InterpType.BILINEAR), sw / max(1, w)
+
+
+def freeze():
+    """A frozen frame held by GNOME Shell (gshell.Frozen) on Wayland, else None."""
+    if not gshell.active():
+        return None
+    sw, sh = screen_size()
+    try:
+        return gshell.Frozen(gshell.Bridge.get(), sw, sh)
+    except Exception as e:
+        print("[glasstoys] could not freeze the screen:", e, flush=True)
+        return None
 
 
 def pixbuf_to_surface(pb):
@@ -116,9 +153,11 @@ class Backdrop:
         cr.restore()
 
 
-def blur(pb, radius=28, saturation=1.6, brightness=1.0, scale=0.25, origin=(0, 0)):
-    """Make a Backdrop from a pixbuf: shrink, gaussian blur, boost colour ("vibrancy")."""
-    w, h = max(1, int(pb.get_width() * scale)), max(1, int(pb.get_height() * scale))
+def blur(pb, radius=28, saturation=1.6, brightness=1.0, scale=0.25, origin=(0, 0), src_scale=1.0):
+    """Make a Backdrop from a pixbuf: shrink, gaussian blur, boost colour ("vibrancy").
+    `src_scale` says how much `pb` is already shrunk compared with the screen."""
+    k = scale / src_scale
+    w, h = max(1, int(pb.get_width() * k)), max(1, int(pb.get_height() * k))
     if Image is not None:
         im = pixbuf_to_pil(pb).convert("RGB").resize((w, h), Image.BILINEAR)
         im = im.filter(ImageFilter.GaussianBlur(max(1.0, radius * scale)))
@@ -138,6 +177,12 @@ def screen_backdrop(rect=None, **kw):
     if rect is None:
         sw, sh = screen_size()
         rect = (0, 0, sw, sh)
+    if gshell.active():
+        try:
+            pb, k = grab_scaled(kw.get("scale", 0.25), rect)
+        except Exception:
+            return None
+        return blur(pb, origin=(rect[0], rect[1]), src_scale=k, **kw)
     pb = grab(*rect)
     if pb is None:
         return None

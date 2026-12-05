@@ -6,6 +6,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("PangoCairo", "1.0")
+import cairo
 from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo
 
 from . import capture, glass, wm
@@ -13,6 +14,9 @@ from . import capture, glass, wm
 
 class ScreenOverlay(Gtk.Window):
     """Covers the whole X screen with a captured screenshot and grabs the mouse and keyboard."""
+
+    needs_pixels = False      # stream the frozen frame's pixels in the background (Wayland)
+    _open = []                # overlays on screen, newest last
 
     def __init__(self, app, cursor="crosshair", shot=None):
         super().__init__(type=Gtk.WindowType.POPUP)
@@ -22,8 +26,17 @@ class ScreenOverlay(Gtk.Window):
         glass.rgba_visual(self)
         self.get_style_context().add_class("glasstoys")
         self.sw, self.sh = capture.screen_size()
-        self.shot = shot if shot is not None else capture.grab()
-        self.shot_surface = capture.pixbuf_to_surface(self.shot)
+        # shot=False: the overlay paints its own background and needs no screenshot.
+        # On GNOME Wayland the frozen frame stays inside GNOME Shell (see gshell.Frozen): it is
+        # shown beneath this transparent window at once, and real pixels load tile by tile.
+        self.frozen = capture.freeze() if shot is None else None
+        if shot is False:
+            self._shot, self.shot_surface = None, None
+        elif self.frozen is not None:
+            self._shot, self.shot_surface = None, self.frozen.surface
+        else:
+            self._shot = shot if shot is not None else capture.grab()
+            self.shot_surface = capture.pixbuf_to_surface(self._shot)
         self.move(0, 0)
         self.set_default_size(self.sw, self.sh)
         self.resize(self.sw, self.sh)
@@ -38,14 +51,31 @@ class ScreenOverlay(Gtk.Window):
         self.connect("scroll-event", lambda _w, e: self.on_scroll(e))
         self.connect("key-press-event", lambda _w, e: self.on_key(e))
         self.connect("key-release-event", lambda _w, e: self.on_key_release(e))
+        self.connect("grab-broken-event", lambda *_: self._regrab())
+        self.connect("destroy", lambda *_: self in ScreenOverlay._open and ScreenOverlay._open.remove(self))
         self._seat = None
+        self._grab_watch = 0
         self._closed = False
         self.mx, self.my = capture.pointer_position()
 
+    @property
+    def shot(self):
+        """The frozen screenshot as a GdkPixbuf (on Wayland fetched in full on first use)."""
+        if self._shot is None and self.frozen is not None:
+            self._shot = self.frozen.full()
+        return self._shot
+
     def open(self):
+        if self.frozen is not None:
+            self.realize()
+            self.frozen.show_under(self.get_window())
+            if self.needs_pixels:
+                self.frozen.load_all_async(lambda *_: self.queue_draw() if not self._closed else None,
+                                           center=(self.mx, self.my))
         self.show_all()
         self.present()
         self._grab_tries = 0
+        ScreenOverlay._open.append(self)
         GLib.timeout_add(10, self._grab)
 
     def _grab(self):
@@ -57,11 +87,63 @@ class ScreenOverlay(Gtk.Window):
             Gdk.Cursor.new_for_display(gw.get_display(), Gdk.CursorType.BLANK_CURSOR)
         st = seat.grab(gw, Gdk.SeatCapabilities.ALL, True, cur, None, None)
         if st == Gdk.GrabStatus.SUCCESS:
-            self._seat = seat
+            self._seat, self._grab_cursor = seat, cur
             gw.focus(Gdk.CURRENT_TIME)
+            self._watch_shell_grab()
             return False
         self._grab_tries += 1
         return self._grab_tries < 60          # GNOME may still hold the keyboard after a hotkey
+
+    def _regrab(self):
+        """Something (a GNOME menu, a window popping up) took the grab away: take it back,
+        unless a newer GlassToys overlay took it."""
+        if self._newest():
+            self._seat = None
+            self._grab_tries = 0
+            GLib.timeout_add(50, self._grab)
+        return False
+
+    def _newest(self):
+        return not self._closed and bool(ScreenOverlay._open) and ScreenOverlay._open[-1] is self
+
+    def _watch_shell_grab(self):
+        """On Wayland an Xwayland grab "succeeds" even while GNOME Shell holds the keyboard (a menu
+        is open, the overview), and it is dropped when the focus moves. Ask the Shell now and then,
+        and grab again once it lets go."""
+        from . import gshell
+        if self._grab_watch or not gshell.active():
+            return
+        bridge, last = gshell.Bridge.get(), {"serial": None, "pending": False}
+
+        def got(out, err):
+            if err is not None or not out or self._seat is None or not self._newest():
+                return
+            busy, serial = out
+            if busy or (last["serial"] is not None and serial != last["serial"]):
+                last["pending"] = True
+            last["serial"] = serial
+            gw = self.get_window()
+            if last["pending"] and not busy and gw is not None:
+                last["pending"] = False
+                # let go first and grab again a moment later, so Xwayland asks GNOME afresh
+                self._seat.ungrab()
+                Gdk.Display.get_default().flush()
+                GLib.timeout_add(60, lambda: self._grab_again(gw))
+
+        def poll():
+            if self._closed:
+                self._grab_watch = 0
+                return False
+            bridge.call_async("GrabState", done=got, timeout=1000)
+            return True
+        poll()
+        self._grab_watch = GLib.timeout_add(150, poll)
+
+    def _grab_again(self, gw):
+        if not self._closed and self._seat is not None:
+            self._seat.grab(gw, Gdk.SeatCapabilities.ALL, True, self._grab_cursor, None, None)
+            gw.focus(Gdk.CURRENT_TIME)
+        return False
 
     def set_cursor_name(self, name):
         gw = self.get_window()
@@ -73,14 +155,22 @@ class ScreenOverlay(Gtk.Window):
         if self._seat is not None:
             self._seat.ungrab()
             self._seat.grab(gw, Gdk.SeatCapabilities.ALL, True, cur, None, None)
+            self._grab_cursor = cur
 
     def close(self):
         if self._closed:
             return
         self._closed = True
+        if self._grab_watch:
+            GLib.source_remove(self._grab_watch)
+            self._grab_watch = 0
+        if self in ScreenOverlay._open:
+            ScreenOverlay._open.remove(self)
         if self._seat is not None:
             self._seat.ungrab()
             self._seat = None
+        if self.frozen is not None:
+            self.frozen.release()
         self.destroy()
 
     def _draw(self, _w, cr):
@@ -89,8 +179,9 @@ class ScreenOverlay(Gtk.Window):
 
     # hooks
     def paint(self, cr):
-        cr.set_source_surface(self.shot_surface, 0, 0)
-        cr.paint()
+        if self.shot_surface is not None:
+            cr.set_source_surface(self.shot_surface, 0, 0)
+            cr.paint()
 
     def on_motion(self, e):
         self.mx, self.my = e.x, e.y
@@ -174,21 +265,26 @@ class RegionSelector(ScreenOverlay):
     def paint(self, cr):
         cr.set_source_surface(self.shot_surface, 0, 0)
         cr.paint()
-        cr.set_source_rgba(0.02, 0.03, 0.06, 0.45)
-        cr.paint()
         rect = self.sel or self.hover_rect
         accent = glass.THEME.accent if glass.THEME else (0.04, 0.52, 1)
+        # dim everything except the selection (a cut-out rather than repainting the selection,
+        # so it looks right while a Wayland frozen frame is still loading underneath)
+        cr.save()
+        cr.set_fill_rule(cairo.FILL_RULE_EVEN_ODD)
+        cr.rectangle(0, 0, self.sw, self.sh)
+        if rect:
+            glass.rounded_rect(cr, *rect, 3)
+        cr.set_source_rgba(0.02, 0.03, 0.06, 0.45)
+        cr.fill()
+        cr.restore()
         if rect:
             x, y, w, h = rect
-            cr.save()
-            glass.rounded_rect(cr, x, y, w, h, 3)
-            cr.clip()
-            cr.set_source_surface(self.shot_surface, 0, 0)
-            cr.paint()
             if self.sel is None:
+                cr.save()
+                glass.rounded_rect(cr, x, y, w, h, 3)
                 cr.set_source_rgba(*accent, 0.10)
-                cr.paint()
-            cr.restore()
+                cr.fill()
+                cr.restore()
             glass.rounded_rect(cr, x - 1, y - 1, w + 2, h + 2, 4)
             cr.set_source_rgba(*accent, 1)
             cr.set_line_width(2)
@@ -274,7 +370,10 @@ class RegionSelector(ScreenOverlay):
         x, y, w, h = (int(round(v)) for v in self.sel)
         x, y = max(0, x), max(0, y)
         w, h = min(w, self.sw - x), min(h, self.sh - y)
-        crop = self.shot.new_subpixbuf(x, y, max(1, w), max(1, h)).copy()
+        if self.frozen is not None:
+            crop = self.frozen.region(x, y, max(1, w), max(1, h))
+        else:
+            crop = self.shot.new_subpixbuf(x, y, max(1, w), max(1, h)).copy()
         self.close()
         GLib.idle_add(lambda: (self.on_done((x, y, w, h), crop), False)[1])
 

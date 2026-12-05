@@ -237,7 +237,7 @@ GlassToys follows GNOME's light or dark style (or you can force one), and every 
 
 ## Install
 
-Requirements: Ubuntu 22.04+ or another GNOME desktop running an **X11** session, with Python 3.10+, GTK 3 and libwnck (all preinstalled on Ubuntu).
+Requirements: Ubuntu 22.04+ or another GNOME desktop, on X11 or on Wayland with GNOME Shell 45 or newer, with Python 3.10+, GTK 3 and libwnck (all preinstalled on Ubuntu).
 
 ```bash
 git clone https://github.com/sudipnext/glasstoys.git
@@ -247,7 +247,7 @@ git clone https://github.com/sudipnext/glasstoys.git
 cd glasstoys && ./install.sh
 ```
 
-The installer copies GlassToys into `~/.local/share/glasstoys/app`, adds the `glasstoys` command to `~/.local/bin`, an app-grid entry and an icon, sets up the global shortcuts, enables start at login, and opens the dashboard. No root is needed.
+The installer copies GlassToys into `~/.local/share/glasstoys/app`, adds the `glasstoys` command to `~/.local/bin`, an app-grid entry and an icon, installs the GlassToys Shell Bridge extension (see [Wayland](#wayland)), sets up the global shortcuts, enables start at login, and opens the dashboard. No root is needed.
 
 Optional extras (OCR languages, transcoding, smoother blur):
 
@@ -265,7 +265,18 @@ To update, `git pull` and run `./install.sh` again. To remove GlassToys (add `--
 
 ### Wayland
 
-GNOME on Wayland doesn't let apps capture the screen, place windows or watch the mouse globally, so most utilities need an X11 session. Choose **"Ubuntu on Xorg"** from the gear icon on the login screen. On Wayland GlassToys still runs and tells you which utilities are unavailable; File Cleaner works everywhere.
+On Wayland only the compositor may capture the screen, move the pointer, type into other apps, arrange windows or notice clicks. GNOME 49 and later have no X11 session to fall back to. So on GNOME Wayland, GlassToys brings a small GNOME Shell extension, the **GlassToys Shell Bridge** (`shell-extension/glasstoys@sudipnext.github.io`). It offers exactly those abilities over D-Bus, and only to the GlassToys daemon: it checks the caller's process and refuses everyone else.
+
+`./install.sh` installs and enables it. **Log out and back in once afterwards**, because GNOME only loads new extensions at login. Until then GlassToys runs with just Awake and File Cleaner, and switches to all twelve utilities by itself once the bridge appears. *Settings → General → System check* shows which mode is active.
+
+What the bridge does on GlassToys' behalf:
+
+- **Frozen screen.** The frame stays inside GNOME Shell and is shown under GlassToys' overlay. Zoom and pan are done by the compositor; pixels reach GlassToys only for the parts a tool needs, such as the colour picker's loupe or a snip.
+- **Recording.** Uses GNOME's own screencaster. FFmpeg then converts it to MP4 or GIF and mixes in sound.
+- **Pointer and typing.** Uses GNOME's virtual input devices. Mouse buttons are read from the pointer state, and a lone <kbd>Ctrl</kbd> tap comes from GNOME's "locate pointer" key. GNOME's own ripple is silenced while GlassToys borrows that key, and the setting is restored when it stops.
+- **Windows.** Lists, focuses, moves, pins and fades windows for Always on Top, Workspaces and the Command Palette.
+
+GlassToys' own windows still run through Xwayland. The installer adds `glasstoys` to Mutter's `xwayland-grab-access-rules` so its full-screen overlays receive the keyboard. `./uninstall.sh` removes the extension and undoes these settings.
 
 ## Command line
 
@@ -287,7 +298,7 @@ Examples: `glasstoys run color_picker pick`, `glasstoys run zoomit break_timer`,
 
 - **One daemon, many utilities.** `glasstoys daemon` is a single GTK 3 process hosting every module. Shortcuts are GNOME custom keybindings that run `glasstoys run …`; that path imports only the standard library and talks to the daemon over a Unix socket, so it is fast.
 - **Liquid Glass on X11.** GTK can't blur what's behind a window, so every glass surface paints its own backdrop. Popups capture and blur the screen just before they appear (true frosted glass with a vibrancy boost); long-lived windows use a blurred copy of your wallpaper aligned with their position on screen. On top come a tint, a top sheen, a rim highlight with continuous ("squircle") corners and a layered soft shadow. Motion uses eased, spring-like curves.
-- **Input.** Global double-<kbd>Ctrl</kbd>, click highlighting and auto-hide use XInput 2 raw events, selected only while a feature needs them. Typing into apps uses XTest. Both go through `ctypes`, with no extra Python packages.
+- **Input.** On X11, global double-<kbd>Ctrl</kbd>, click highlighting and auto-hide use XInput 2 raw events, selected only while a feature needs them. Typing into apps uses XTest. Both go through `ctypes`, with no extra Python packages. On GNOME Wayland the same features go through the Shell Bridge (see [Wayland](#wayland)).
 - **Tray.** The top-bar menus speak StatusNotifierItem and dbusmenu directly over D-Bus, so no AppIndicator library is needed.
 - **Privacy.** Nothing leaves your computer. Key events are only used to spot the double-<kbd>Ctrl</kbd> gesture and for auto-hide cursor, and only while those are enabled; no keystrokes are stored.
 
@@ -298,9 +309,12 @@ glasstoys/
 ├── settings_window.py  the central settings app (generated from module schemas)
 ├── overlay.py          frozen-screen overlays and the region selector
 ├── x11.py              Xlib / XTest / XInput2 / XFixes via ctypes
+├── gshell.py           the same services on GNOME Wayland, through the Shell Bridge extension
 ├── tray.py             StatusNotifierItem + dbusmenu over Gio
 ├── calc.py colors.py transforms.py ocr_engine.py emoji_data.py   pure logic (unit-tested)
 └── modules/            one file per utility
+shell-extension/
+└── glasstoys@sudipnext.github.io/   the GlassToys Shell Bridge (GNOME Shell 45+)
 ```
 
 Files: settings in `~/.config/glasstoys/settings.json`, data (colour history, workspaces, launcher history) in `~/.local/share/glasstoys/`, log in `~/.local/state/glasstoys/glasstoys.log`.

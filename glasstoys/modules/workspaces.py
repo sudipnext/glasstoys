@@ -14,7 +14,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("Wnck", "3.0")
 from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Wnck
 
-from .. import capture, glass, wm
+from .. import capture, glass, util, wm
 from ..config import DATA_DIR, atomic_write_json, load_json
 from ..glass import AppIcon, button, label, scrolled
 from .base import Action, Group, Info, Module, Number, Switch
@@ -170,7 +170,7 @@ class Launcher:
         info = Gio.DesktopAppInfo.new(app["app_id"]) if app.get("app_id") else None
         if info is not None and not args:
             ctx = Gdk.Display.get_default().get_app_launch_context()
-            info.launch([], ctx)
+            util.launch_app(info, [], ctx)
             return
         if info is not None:
             argv = strip_field_codes(info.get_commandline() or info.get_executable()) + args

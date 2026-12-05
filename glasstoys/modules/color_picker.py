@@ -21,16 +21,21 @@ HISTORY_FILE = os.path.join(DATA_DIR, "colors.json")
 
 
 class PickerOverlay(ScreenOverlay):
+    needs_pixels = True
+
     def __init__(self, module):
         super().__init__(module.app, cursor=None)
         self.m = module
         self.zoom = int(module.s("zoom"))
         self.px, self.py = int(self.mx), int(self.my)
-        self.n = self.shot.get_n_channels()
-        self.stride = self.shot.get_rowstride()
-        self.pixels = self.shot.get_pixels()
+        if self.frozen is None:
+            self.n = self.shot.get_n_channels()
+            self.stride = self.shot.get_rowstride()
+            self.pixels = self.shot.get_pixels()
 
     def color_at(self, x, y):
+        if self.frozen is not None:
+            return self.frozen.color_at(x, y)
         x = max(0, min(self.sw - 1, int(x)))
         y = max(0, min(self.sh - 1, int(y)))
         o = y * self.stride + x * self.n
@@ -42,6 +47,9 @@ class PickerOverlay(ScreenOverlay):
         r, g, b = self.color_at(self.px, self.py)
         R = 78                         # loupe radius
         z = self.zoom
+        if self.frozen is not None:     # the loupe needs the real pixels around the pointer
+            k = R / z + 2
+            self.frozen.ensure(self.px - k, self.py - k, 2 * k, 2 * k)
         lx, ly = self.px + 28, self.py + 28
         if lx + 2 * R > self.sw:
             lx = self.px - 28 - 2 * R

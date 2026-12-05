@@ -87,6 +87,12 @@ def main(argv=None):
     if args.cmd in (None, "settings"):
         return _print_result(client.request({"cmd": "settings", "page": getattr(args, "page", None)}))
     if args.cmd == "daemon":
+        # GlassToys' windows go through Xwayland on Wayland (overlays must be placed exactly).
+        # This must be decided before GTK is imported: PyGObject initialises GTK on import.
+        import os
+        if os.environ.get("WAYLAND_DISPLAY") and os.environ.get("DISPLAY") and not os.environ.get("GDK_BACKEND"):
+            os.environ["GDK_BACKEND"] = "x11"
+            os.environ["GLASSTOYS_RESET_GDK_BACKEND"] = "1"
         from .app import run_daemon
         return run_daemon()
     if args.cmd == "run":

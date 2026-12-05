@@ -116,6 +116,7 @@ class Awake(Module):
     description = ("Stop the computer from sleeping (and optionally the screen from turning off) indefinitely, "
                    "for a set time, or until a time you choose. Your power settings are never changed; "
                    "everything is released when Awake stops.")
+    needs_x11 = False         # only talks to the session manager
     actions = [Action("toggle", "Toggle Awake", "<Control><Super>a", "Switch between off and your last mode"),
                Action("indefinite", "Keep awake indefinitely", "", launcher=True),
                Action("timed", "Keep awake for the set time", "", launcher=True),

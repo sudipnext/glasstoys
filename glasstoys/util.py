@@ -10,7 +10,7 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 
 def run_async(fn, done=None, *args, **kwargs):
@@ -140,3 +140,17 @@ def reveal_path(path):
                       None, Gio.DBusCallFlags.NONE, 2000, None)
     except GLib.Error:
         open_path(os.path.dirname(path))
+
+
+def launch_app(info, files=None, ctx=None):
+    """Start a desktop app without handing it GlassToys' log as its stdout/stderr (otherwise a
+    chatty app, Firefox for one, fills the log for as long as it runs)."""
+    uris = [f.get_uri() if hasattr(f, "get_uri") else f for f in (files or [])]
+    devnull = os.open(os.devnull, os.O_RDWR)
+    try:
+        info.launch_uris_as_manager_with_fds(uris, ctx, GLib.SpawnFlags.SEARCH_PATH, None, None, None, None,
+                                             -1, devnull, devnull)
+    except (AttributeError, TypeError):
+        info.launch(files or [], ctx)
+    finally:
+        os.close(devnull)

@@ -473,7 +473,6 @@ class JumpWindow(glass.GlassWindow):
         self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self.mons = capture.monitors()
         sw, sh = capture.screen_size()
-        self.shot = capture.pixbuf_to_surface(capture.grab())
         maxw, maxh = self.m.s("mj_width"), self.m.s("mj_height")
         cur = capture.monitor_at_pointer()
         maxw = min(maxw, int(cur["width"] * 0.7))
@@ -485,6 +484,9 @@ class JumpWindow(glass.GlassWindow):
         self.bounds = (minx, miny, maxx - minx, maxy - miny)
         self.bezel = 10 if self.m.s("mj_style") == "bezelled" else 0
         self.k = min((maxw - 2 * self.bezel) / self.bounds[2], (maxh - 2 * self.bezel) / self.bounds[3])
+        # a thumbnail only needs a small capture (much cheaper on Wayland)
+        pb, self.shot_k = capture.grab_scaled(min(1.0, self.k * 2))
+        self.shot = capture.pixbuf_to_surface(pb)
         self.pad = 14
         w = int(self.bounds[2] * self.k) + 2 * self.pad + 2 * self.bezel
         h = int(self.bounds[3] * self.k) + 2 * self.pad + 2 * self.bezel
@@ -530,8 +532,8 @@ class JumpWindow(glass.GlassWindow):
             glass.rounded_rect(cr, x, y, w, h, 6 if self.bezel else 10)
             cr.clip()
             cr.translate(x, y)
-            cr.scale(self.k, self.k)
-            cr.set_source_surface(self.shot, -mm["x"], -mm["y"])
+            cr.scale(self.k / self.shot_k, self.k / self.shot_k)
+            cr.set_source_surface(self.shot, -mm["x"] * self.shot_k, -mm["y"] * self.shot_k)
             cr.get_source().set_filter(cairo.FILTER_GOOD)
             cr.paint()
             cr.restore()
@@ -761,6 +763,9 @@ class MouseUtilities(Module):
                 a.queue_draw()
 
     def _sync_inputs(self):
+        set_tap_key = getattr(self.app.input, "set_tap_key", None)   # GNOME Wayland backend
+        if set_tap_key:
+            set_tap_key("Control_R" if self.s("fmm_activation") == "double_right_ctrl" else "Control_L")
         fmm_keys = self.s("fmm_enabled") and self.s("fmm_activation").startswith("double")
         self.need_keys(self.fmm, fmm_keys or self.fmm.win is not None)
         ah = self.s("ah_enabled") and self.s("ah_on_typing")

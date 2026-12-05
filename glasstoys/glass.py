@@ -760,6 +760,9 @@ def present_focused(win, startup_id=None):
     ts = GdkX11.x11_get_server_time(gw) if isinstance(gw, GdkX11.X11Window) else Gtk.get_current_event_time()
     win.present_with_time(ts)
     gw.focus(ts)
+    from . import gshell
+    if gshell.active():             # Wayland: ask GNOME Shell, our own activation is ignored
+        gshell.Bridge.get().call_async("FocusX11", "(u)", (gw.get_xid(),))
 
 
 class GlassHeader(Gtk.EventBox):

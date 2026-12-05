@@ -12,16 +12,17 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, GLib, GObject, Gtk
 
-from . import APP_NAME, __version__, client, glass, tray
+from . import APP_NAME, __version__, client, glass, gshell, tray
 from .config import Config, ensure_dirs
 from .modules import load_all
 from .shortcuts import ShortcutManager, normalize
 from .x11 import X11, InputListener, session_is_x11
 
 PKG_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-AUTOSTART = os.path.expanduser("~/.config/autostart/glasstoys.desktop")
+AUTOSTART = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                         "autostart", "glasstoys.desktop")
 
 
 def log(*a):
@@ -39,13 +40,25 @@ def launcher_argv():
 class App:
     def __init__(self):
         ensure_dirs()
-        self.x11_session = session_is_x11()
+        # x11_session means "the full toolset works": a real X11 session, or GNOME on Wayland with
+        # the GlassToys Shell Bridge extension doing what Wayland doesn't let apps do themselves
+        self.wayland = not session_is_x11() and gshell.wayland_session()
+        self.bridge = gshell.Bridge.get() if self.wayland else None
+        self.x11_session = not self.wayland or self.bridge.ok
         self.config = Config(scheduler=lambda ms, fn: GLib.timeout_add(ms, fn))
         self.theme = glass.init_theme(self.config)
-        self.x11 = X11()
         self.input_subs = {"key": [], "button": []}
-        self.input = InputListener(self._from_input_thread)
+        if self.wayland and self.bridge.ok:
+            self.x11 = gshell.ShellX11(self.bridge)
+            self.input = gshell.ShellInputListener(self.bridge, self._from_input_thread)
+        else:
+            self.x11 = X11()
+            self.input = InputListener(self._from_input_thread)
         self.input.start()
+        if self.wayland:
+            gshell.ensure_xwayland_grabs()
+            self.bridge.change_listeners.append(self._bridge_changed)
+            GObject.add_emission_hook(Gtk.Window, "map-event", self._focus_mapped)
         self.osd = glass.Osd(self.config)
         self.shortcuts = ShortcutManager([shlex.quote(a) for a in launcher_argv()])
         self.settings_window = None
@@ -81,10 +94,47 @@ class App:
             GLib.timeout_add(600, lambda: (self.show_settings("dashboard"), False)[1])
         elif not self.x11_session:
             GLib.timeout_add(600, lambda: (self.show_settings("general"), False)[1])
-        log(f"{APP_NAME} {__version__} running ({len(self.modules)} modules, "
-            f"{'X11' if self.x11_session else 'not X11: most modules disabled'})")
+        log(f"{APP_NAME} {__version__} running ({len(self.modules)} modules, {self.backend_name()})")
         Gtk.main()
         return 0
+
+    def backend_name(self):
+        if not self.wayland:
+            return "X11"
+        if self.x11_session:
+            return "GNOME Wayland with the Shell Bridge"
+        return "Wayland without the GlassToys Shell extension: most modules disabled"
+
+    def _bridge_changed(self, ok):
+        """The Shell Bridge extension appeared (e.g. enabled after GlassToys started)."""
+        if not ok or self.x11_session:
+            if not ok:
+                log("the GlassToys Shell extension went away")
+            return
+        log("the GlassToys Shell extension is running: turning on every module")
+        self.input.running = False
+        self.x11 = gshell.ShellX11(self.bridge)
+        self.input = gshell.ShellInputListener(self.bridge, self._from_input_thread)
+        self._input_interest()
+        self.x11_session = True
+        for m in self.modules:
+            if m.enabled and not m.running:
+                self._start_module(m)
+        self.sync_shortcuts()
+        if self.tray:
+            self.tray.refresh_menu()
+
+    def _focus_mapped(self, win, *_):
+        """On Wayland, give our new windows the focus: GNOME ignores an app activating itself."""
+        try:
+            if (self.x11_session and win.get_window_type() == Gtk.WindowType.TOPLEVEL and
+                    win.get_accept_focus() and win.get_focus_on_map() and
+                    win.get_type_hint() in (Gdk.WindowTypeHint.NORMAL, Gdk.WindowTypeHint.DIALOG) and
+                    win.get_window() is not None):
+                self.x11.focus_own(win.get_window())
+        except Exception:
+            log(traceback.format_exc())
+        return True
 
     def quit(self, *_):
         for m in self.modules:
@@ -322,7 +372,7 @@ class App:
             GLib.idle_add(self.quit)
             return {"ok": True}
         if cmd == "status":
-            return {"ok": True, "version": __version__, "x11": self.x11_session,
+            return {"ok": True, "version": __version__, "x11": self.x11_session, "backend": self.backend_name(),
                     "modules": {m.id: {"name": m.name, "enabled": m.enabled, "running": m.running,
                                        "status": m.status()} for m in self.modules}}
         if cmd == "reset-shortcuts":
@@ -339,7 +389,8 @@ class App:
             if m is None:
                 return {"ok": False, "error": f"unknown module '{req.get('module')}'"}
             if not self.module_available(m):
-                return {"ok": False, "error": f"{m.name} needs an X11 session"}
+                return {"ok": False, "error": f"{m.name} needs an X11 session or, on GNOME Wayland, "
+                                             "the GlassToys Shell extension (log out and back in after installing)"}
             if not m.enabled and not req.get("force"):
                 self.osd.show(f"{m.name} is turned off", "Turn it on in GlassToys settings",
                               icon=m.icon, gradient=m.gradient)
@@ -365,6 +416,8 @@ def run_daemon():
     if not Gtk.init_check(sys.argv)[0]:
         print("GlassToys needs a graphical session.", file=sys.stderr)
         return 1
+    if os.environ.pop("GLASSTOYS_RESET_GDK_BACKEND", None):
+        os.environ.pop("GDK_BACKEND", None)     # apps launched from GlassToys pick their own backend
     GLib.set_prgname("glasstoys")
     GLib.set_application_name(APP_NAME)
     Gtk.Window.set_default_icon_name("glasstoys")

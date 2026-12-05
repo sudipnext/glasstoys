@@ -453,14 +453,24 @@ class SettingsWindow(glass.GlassWindow):
         return True
 
     def _wayland_box(self):
+        from . import gshell
         b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         b.get_style_context().add_class("warning-box")
-        b.pack_start(label("You're on Wayland", "heading", "warning-text"), False, False, 0)
         names = ", ".join(m.name for m in self.app.modules if m.needs_x11)
-        b.pack_start(label("GNOME on Wayland doesn't let apps capture the screen, place windows or watch "
-                           f"the mouse globally, so these need an X11 session: {names}. Choose "
-                           "“Ubuntu on Xorg” from the gear on the login screen to use them.", "caption",
-                           wrap=True), False, False, 0)
+        state = gshell.extension_state()
+        if state == "installed":
+            title = "Log out and back in to finish setting up"
+            text = ("GNOME on Wayland only lets its own shell capture the screen, place windows or watch the "
+                    "mouse, so GlassToys comes with a small GNOME Shell extension that does it on its behalf. "
+                    "It's installed, and GNOME loads new extensions when you log in. Until then these are "
+                    f"unavailable: {names}.")
+        else:
+            title = "One more step for Wayland"
+            text = ("GNOME on Wayland only lets its own shell capture the screen, place windows or watch the "
+                    "mouse. Run ./install.sh from the GlassToys folder to add the small GlassToys Shell "
+                    f"extension, then log out and back in. Until then these are unavailable: {names}.")
+        b.pack_start(label(title, "heading", "warning-text"), False, False, 0)
+        b.pack_start(label(text, "caption", wrap=True), False, False, 0)
         return b
 
     # ── general ───────────────────────────────────────────────────────
@@ -545,8 +555,14 @@ class SettingsWindow(glass.GlassWindow):
         def status(ok, good, bad):
             lb = label(good if ok else bad, "badge", "green" if ok else "orange")
             return lb
-        rows.append(row("Display server", "Most utilities need an X11 session.",
-                        status(self.app.x11_session, "X11", "Wayland")))
+        if self.app.wayland:
+            rows.append(row("Display server", "On Wayland, the GlassToys Shell extension does what GNOME "
+                            "doesn't let apps do themselves (screen capture, typing, window placement).",
+                            status(self.app.x11_session, "Wayland · Shell extension active",
+                                   "Wayland · extension not running")))
+        else:
+            rows.append(row("Display server", "Every utility works in an X11 session.",
+                            status(self.app.x11_session, "X11", "Unknown")))
         langs = ocr_engine.languages()
         rows.append(row("Tesseract OCR", "Powers OCR, Text Extractor and image-to-text paste. More languages: "
                         "sudo apt install tesseract-ocr-<lang>",

@@ -703,7 +703,7 @@ class CommandPalette(Module):
 
     def launch(self, info, files=None):
         try:
-            info.launch(files or [], self._launch_ctx())
+            util.launch_app(info, files, self._launch_ctx())
         except GLib.Error as e:
             self.osd("Couldn't open", e.message, icon="dialog-warning-symbolic", gradient="orange")
 
@@ -733,7 +733,8 @@ class CommandPalette(Module):
         if in_terminal:
             argv = self.terminal_cmd(cmd)
             if argv:
-                subprocess.Popen(argv, start_new_session=True, cwd=os.path.expanduser("~"))
+                subprocess.Popen(argv, start_new_session=True, cwd=os.path.expanduser("~"),
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 return
         subprocess.Popen(["bash", "-lc", cmd], start_new_session=True, cwd=os.path.expanduser("~"),
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
