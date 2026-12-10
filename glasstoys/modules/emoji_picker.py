@@ -1,4 +1,4 @@
-"""Emoji Picker: press Super+. anywhere, search or browse, and the emoji is typed into your app."""
+"""Emoji Picker: press Ctrl+Super+. anywhere, search or browse, and the emoji is typed into your app."""
 
 import os
 import time
@@ -399,11 +399,11 @@ class EmojiPicker(Module):
     name = "Emoji Picker"
     icon = "face-smile-symbolic"
     gradient = "yellow"
-    summary = "Press Super+. anywhere to search and type emoji, kaomoji and symbols."
+    summary = "Press Ctrl+Super+. anywhere to search and type emoji, kaomoji and symbols."
     description = ("A quick emoji panel like Windows' Win+. — search by name or keyword, browse by category, "
                    "pick a skin tone, and the emoji is typed straight into the app you were using. Kaomoji "
                    "and handy symbols are one Tab away. Your clipboard is left untouched.")
-    actions = [Action("open", "Open the emoji picker", "<Super>period")]
+    actions = [Action("open", "Open the emoji picker", "<Control><Super>period")]  # <Super>period is IBus's emoji key
 
     def __init__(self, app):
         super().__init__(app)

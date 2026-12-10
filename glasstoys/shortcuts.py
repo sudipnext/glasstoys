@@ -17,6 +17,11 @@ PREFIX = BASE + "glasstoys-"
 SYSTEM_SCHEMAS = ("org.gnome.desktop.wm.keybindings", "org.gnome.shell.keybindings",
                   "org.gnome.mutter.keybindings", "org.gnome.mutter.wayland.keybindings", MK)
 
+# IBus grabs these itself (stock: emoji <Super>period / <Super>semicolon, Unicode <Control><Shift>u),
+# so a GNOME shortcut on the same keys fires both.
+IBUS_EMOJI = "org.freedesktop.ibus.panel.emoji"
+IBUS_KEYS = (("hotkey", "IBus: emoji input"), ("unicode-hotkey", "IBus: Unicode input"))
+
 MOD_ORDER = ((Gdk.ModifierType.SHIFT_MASK, "<Shift>"), (Gdk.ModifierType.CONTROL_MASK, "<Control>"),
              (Gdk.ModifierType.MOD1_MASK, "<Alt>"), (Gdk.ModifierType.SUPER_MASK, "<Super>"))
 
@@ -55,6 +60,55 @@ def from_event(ev):
     if ev.state & Gdk.ModifierType.MOD4_MASK and "<Super>" not in prefix:
         prefix += "<Super>"
     return prefix + name
+
+
+def accels(value):
+    """Normalized accelerators from a gsettings value ('as' list, 's' string or None)."""
+    if isinstance(value, str):
+        value = [value]
+    out = []
+    for a in value or ():
+        n = normalize(a) if isinstance(a, str) and a else ""
+        if n and n not in out:
+            out.append(n)
+    return out
+
+
+def ibus_bindings(get=None):
+    """{normalized accel: description} for IBus's emoji hotkeys.
+
+    `get(key)` returns the raw value of a key in IBUS_EMOJI (or None if it doesn't exist);
+    by default it reads gsettings, and returns nothing when IBus isn't installed.
+    """
+    if get is None:
+        if not have_schema(IBUS_EMOJI):
+            return {}
+        src = _schema_source().lookup(IBUS_EMOJI, True)
+        s = Gio.Settings.new(IBUS_EMOJI)
+        get = lambda key: s.get_value(key).unpack() if src.has_key(key) else None  # noqa: E731
+    out = {}
+    for key, desc in IBUS_KEYS:
+        for n in accels(get(key)):
+            out.setdefault(n, desc)
+    return out
+
+
+def drop_default_clashes(wanted, defaults, system):
+    """Split `wanted` (see ShortcutManager.sync) into (kept, skipped).
+
+    An action whose id is in `defaults` (it uses its built-in accel, not one the user chose)
+    is skipped when that accel is already a system binding; skipped is
+    [(action_id, accel, description of the other binding)]. User-chosen accels are kept as is.
+    """
+    kept, skipped = {}, []
+    for action_id, spec in wanted.items():
+        accel = normalize(spec[1])
+        clash = system.get(accel) if action_id in defaults else None
+        if clash:
+            skipped.append((action_id, accel, clash))
+        else:
+            kept[action_id] = spec
+    return kept, skipped
 
 
 def path_for(action_id):
@@ -131,6 +185,8 @@ class ShortcutManager:
                     n = normalize(a) if a else ""
                     if n:
                         out[n] = f"GNOME: {key.replace('-', ' ')}"
+        for n, desc in ibus_bindings().items():
+            out.setdefault(n, desc)
         if self.ok:
             for p in Gio.Settings.new(MK).get_strv("custom-keybindings"):
                 if p.startswith(PREFIX):
