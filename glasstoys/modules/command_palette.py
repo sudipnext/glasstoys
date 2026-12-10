@@ -291,9 +291,10 @@ class Palette(glass.GlassWindow):
         self.action_mode = None
         mon = self.m.target_monitor()
         self.width = int(self.m.s("width"))
-        self.capture_backdrop((mon["x"], mon["y"], mon["width"], mon["height"]))
         x = mon["x"] + (mon["width"] - self.width) // 2
         y = mon["y"] + int(mon["height"] * 0.2)
+        # only the area the palette can cover, at its tallest (all rows and section headers)
+        self.capture_backdrop_around(x, y, self.width, self._target_height(10 ** 6, 3))
         self.move_glass(x, y)
         keep = self.m.s("keep_text") and not text
         if not keep:
@@ -548,6 +549,7 @@ class CommandPalette(Module):
     def __init__(self, app):
         super().__init__(app)
         self.palette = None
+        self._prewarm = None
         self.state = load_json(STATE_FILE, {"usage": {}, "pinned": [], "commands": []})
         for k in ("usage", "pinned", "commands"):
             self.state.setdefault(k, {} if k == "usage" else [])
@@ -603,9 +605,21 @@ class CommandPalette(Module):
         ]
 
     def start(self):
-        pass    # the file index is built on first use, not at login
+        # the file index is built on first use, not at login; the (hidden) window is built
+        # once the daemon is idle so the first open doesn't pay for it
+        self._prewarm = util.IdleSteps([self._build_palette], 1500)
+
+    def _build_palette(self):
+        if self.palette is None:
+            self.palette = Palette(self)
+            self.KIND_GROUP["recent_used"] = "Recent"
+            self.KIND_GROUP["pinned"] = "Pinned"
+        return self.palette
 
     def stop(self):
+        if self._prewarm is not None:
+            self._prewarm.cancel()
+            self._prewarm = None
         self.files.clear()
         if self.palette is not None:
             self.palette.destroy()
@@ -1227,14 +1241,11 @@ class CommandPalette(Module):
         return None
 
     def do_open(self, text="", **_):
-        if self.palette is None:
-            self.palette = Palette(self)
-            self.KIND_GROUP["recent_used"] = "Recent"
-            self.KIND_GROUP["pinned"] = "Pinned"
-        elif self.palette.get_visible():
+        if self.palette is not None and self.palette.get_visible():
             self.palette.close_palette()
             return True
+        palette = self._build_palette()
         if self.s("search_files"):
             self.files.ensure(self._file_roots())
-        self.palette.open(text)
+        palette.open(text)
         return True

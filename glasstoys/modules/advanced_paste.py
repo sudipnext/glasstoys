@@ -264,7 +264,7 @@ class PastePopup(glass.GlassWindow):
             mon = capture.monitor_at_pointer()
             wa = mon["workarea"]
             x, y = wa.x + (wa.width - gw) // 2, wa.y + (wa.height - gh) // 3
-        self.capture_backdrop()
+        self.capture_backdrop_around(x, y, gw, gh)
         self.move_glass(x, y)
         self._had_focus = False
         self.fade_in(dy=8, duration=200)

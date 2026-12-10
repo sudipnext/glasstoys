@@ -19,6 +19,7 @@ RECENT_FILE = os.path.join(DATA_DIR, "emoji.json")
 CELL = 42
 COLS = 9
 HEADER_H = 30
+PREWARM_DELAY_MS = 1000
 
 
 class EmojiGrid(Gtk.DrawingArea):
@@ -244,7 +245,7 @@ class Picker(glass.GlassWindow):
             x, y = px - gw // 2, py + 18
         x = min(max(wa.x + 8, x), wa.x + wa.width - gw - 8)
         y = min(max(wa.y + 8, y), wa.y + wa.height - gh - 8)
-        self.capture_backdrop()
+        self.capture_backdrop_around(x, y, gw, gh)
         self.move_glass(x, y)
         self._had_focus = False
         self.fade_in(dy=8, duration=180)
@@ -408,6 +409,7 @@ class EmojiPicker(Module):
     def __init__(self, app):
         super().__init__(app)
         self.picker = None
+        self._prewarm = None
         self.state = load_json(RECENT_FILE, {"recent": {}})
         self.state.setdefault("recent", {})
 
@@ -430,7 +432,24 @@ class EmojiPicker(Module):
     def extra_defaults(self):
         return {"skin_tone": 0}
 
+    def start(self):
+        # Load the emoji table and build the (hidden) picker once the daemon is idle, so the
+        # first Super+. doesn't pay for them.
+        self._prewarm = util.IdleSteps([emoji_data.catalogue, self._build_picker], PREWARM_DELAY_MS)
+
+    def _build_picker(self):
+        if self.picker is None:
+            self.picker = Picker(self)
+            self.picker.refresh()
+            self.picker.outer.show_all()
+            self.picker.get_preferred_size()     # resolves CSS and fonts for the first open
+            self.picker.realize()
+        return self.picker
+
     def stop(self):
+        if self._prewarm is not None:
+            self._prewarm.cancel()
+            self._prewarm = None
         if self.picker is not None:
             self.picker.destroy()
             self.picker = None

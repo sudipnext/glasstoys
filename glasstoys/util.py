@@ -29,6 +29,37 @@ def run_async(fn, done=None, *args, **kwargs):
     return t
 
 
+class IdleSteps:
+    """Run `steps` on the main loop once it has nothing else to do, `delay_ms` from now, one per
+    low-priority idle callback so a shortcut pressed meanwhile is never kept waiting for long.
+    Used to build popups ahead of their first use. `cancel()` drops whatever hasn't run."""
+
+    def __init__(self, steps, delay_ms=1000):
+        self.steps = list(steps)
+        self.src = GLib.timeout_add(delay_ms, self._start)
+
+    def _start(self):
+        self.src = GLib.idle_add(self._step, priority=GLib.PRIORITY_LOW)
+        return False
+
+    def _step(self):
+        if self.steps:
+            try:
+                self.steps.pop(0)()
+            except Exception:
+                traceback.print_exc()
+        if not self.steps:
+            self.src = 0
+            return False
+        return True
+
+    def cancel(self):
+        self.steps = []
+        if self.src:
+            GLib.source_remove(self.src)
+            self.src = 0
+
+
 def clipboard(primary=False):
     return Gtk.Clipboard.get(Gdk.SELECTION_PRIMARY if primary else Gdk.SELECTION_CLIPBOARD)
 
