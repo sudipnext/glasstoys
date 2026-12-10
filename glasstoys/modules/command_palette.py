@@ -1245,7 +1245,10 @@ class CommandPalette(Module):
             self.palette.close_palette()
             return True
         palette = self._build_palette()
-        if self.s("search_files"):
-            self.files.ensure(self._file_roots())
         palette.open(text)
+        if self.s("search_files"):
+            # start (re)indexing once the palette has faded in: the indexing thread competes
+            # with the main loop for the GIL, which slowed the open and its animation
+            roots = self._file_roots()
+            GLib.timeout_add(250, lambda: (self.running and self.files.ensure(roots), False)[1])
         return True
