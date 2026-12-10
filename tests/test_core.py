@@ -139,6 +139,29 @@ class EmojiTests(unittest.TestCase):
         self.assertEqual(names[0], "rocket")
         self.assertTrue(emoji_data.search("happy"))      # matches keywords, not just names
 
+    def test_fast_parse_matches_unpack(self):
+        import gi
+        gi.require_version("Gtk", "3.0")
+        from gi.repository import Gio, GLib, Gtk  # noqa: F401  (Gtk registers the resource)
+        from glasstoys import emoji_data
+        data = Gio.resources_lookup_data("/org/gtk/libgtk/emoji/en.data", 0)
+        v = GLib.Variant.new_from_bytes(GLib.VariantType("a(ausasu)"), data, False)
+        want = [(list(c), n, list(k), g) for c, n, k, g in v.unpack() if g != 2]
+        got = [(e.base, e.name, e.keywords, e.group) for e in emoji_data._parse_gtk_data(v)]
+        self.assertEqual(got, want)
+
+
+class BackdropTests(unittest.TestCase):
+    def test_backdrop_rect(self):
+        from unittest import mock
+        from glasstoys import capture
+        with mock.patch.object(capture, "screen_size", return_value=(1920, 1080)):
+            # padded by the blur's reach and snapped outward to the 1/4-scale pixel grid
+            self.assertEqual(capture.backdrop_rect(701, 302, 416, 470, pad=96), (604, 204, 612, 664))
+            # clipped to the screen
+            self.assertEqual(capture.backdrop_rect(5, 5, 400, 300, pad=96), (0, 0, 504, 404))
+            self.assertEqual(capture.backdrop_rect(1510, 770, 410, 310, pad=96), (1412, 672, 508, 408))
+
 
 class PaletteTests(unittest.TestCase):
     def test_fuzzy(self):
