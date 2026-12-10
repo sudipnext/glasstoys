@@ -210,6 +210,21 @@ def screen_backdrop(rect=None, **kw):
     return blur(pb, origin=(rect[0], rect[1]), **kw)
 
 
+_warm = False
+
+
+def warm_up():
+    """Run one tiny backdrop capture, so the first real one doesn't also pay for one-time setup
+    (gdk-pixbuf loading its PNG module, first use of the Shell Bridge screenshot path)."""
+    global _warm
+    if not _warm:
+        _warm = True
+        try:
+            screen_backdrop((0, 0, 16, 16))
+        except Exception:
+            pass
+
+
 _wallpaper_cache = {}
 
 

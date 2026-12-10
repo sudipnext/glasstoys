@@ -435,7 +435,8 @@ class EmojiPicker(Module):
     def start(self):
         # Load the emoji table and build the (hidden) picker once the daemon is idle, so the
         # first Super+. doesn't pay for them.
-        self._prewarm = util.IdleSteps([emoji_data.catalogue, self._build_picker], PREWARM_DELAY_MS)
+        self._prewarm = util.IdleSteps([emoji_data.catalogue, self._build_picker, capture.warm_up],
+                                       PREWARM_DELAY_MS)
 
     def _build_picker(self):
         if self.picker is None:
