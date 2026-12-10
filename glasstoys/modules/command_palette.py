@@ -607,7 +607,14 @@ class CommandPalette(Module):
     def start(self):
         # the file index is built on first use, not at login; the (hidden) window is built
         # once the daemon is idle so the first open doesn't pay for it
-        self._prewarm = util.IdleSteps([self._build_palette, capture.warm_up], 1500)
+        self._prewarm = util.IdleSteps([self._build_palette, self._lay_out_palette, capture.warm_up], 1500)
+
+    def _lay_out_palette(self):
+        """Lay the hidden palette out once (styles, fonts, icons) so the first open is quick."""
+        if self.palette is not None and not self.palette.get_visible():
+            self.palette.outer.show_all()
+            self.palette.refresh()
+            self.palette.get_preferred_size()
 
     def _build_palette(self):
         if self.palette is None:
