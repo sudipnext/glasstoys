@@ -172,6 +172,27 @@ def blur(pb, radius=28, saturation=1.6, brightness=1.0, scale=0.25, origin=(0, 0
     return Backdrop(pixbuf_to_surface(small), scale, origin)
 
 
+BACKDROP_SCALE = 0.25
+# Screen pixels captured around a window's glass rect. The backdrop blur (radius 28 at scale 0.25,
+# i.e. sigma 7 small pixels) reaches about 3 sigma = 84 screen pixels, so with this margin the
+# pixels under the glass blur exactly as they would in a full-screen capture. It also covers the
+# few pixels a window slides while fading in.
+BACKDROP_PAD = 96
+
+
+def backdrop_rect(x, y, w, h, pad=BACKDROP_PAD, scale=BACKDROP_SCALE):
+    """The screen rect to capture for a glass panel at (x, y, w, h): padded for the blur, snapped
+    outward to the down-scaled pixel grid (so it samples like a full-screen capture) and clipped
+    to the screen."""
+    sw, sh = screen_size()
+    step = max(1, int(round(1 / scale)))
+    x0 = max(0, (int(x) - pad) // step * step)
+    y0 = max(0, (int(y) - pad) // step * step)
+    x1 = min(sw, -(-(int(x + w) + pad) // step) * step)
+    y1 = min(sh, -(-(int(y + h) + pad) // step) * step)
+    return x0, y0, max(1, x1 - x0), max(1, y1 - y0)
+
+
 def screen_backdrop(rect=None, **kw):
     """Blurred capture of the screen (or of `rect` = (x, y, w, h)) as it looks right now."""
     if rect is None:
@@ -179,7 +200,7 @@ def screen_backdrop(rect=None, **kw):
         rect = (0, 0, sw, sh)
     if gshell.active():
         try:
-            pb, k = grab_scaled(kw.get("scale", 0.25), rect)
+            pb, k = grab_scaled(kw.get("scale", BACKDROP_SCALE), rect)
         except Exception:
             return None
         return blur(pb, origin=(rect[0], rect[1]), src_scale=k, **kw)
@@ -187,6 +208,21 @@ def screen_backdrop(rect=None, **kw):
     if pb is None:
         return None
     return blur(pb, origin=(rect[0], rect[1]), **kw)
+
+
+_warm = False
+
+
+def warm_up():
+    """Run one tiny backdrop capture, so the first real one doesn't also pay for one-time setup
+    (gdk-pixbuf loading its PNG module, first use of the Shell Bridge screenshot path)."""
+    global _warm
+    if not _warm:
+        _warm = True
+        try:
+            screen_backdrop((0, 0, 16, 16))
+        except Exception:
+            pass
 
 
 _wallpaper_cache = {}

@@ -505,7 +505,7 @@ class JumpWindow(glass.GlassWindow):
         px, py = capture.pointer_position()
         x = min(max(cur["x"] + 10, px - w // 2), cur["x"] + cur["width"] - w - 10)
         y = min(max(cur["y"] + 10, py - h // 2), cur["y"] + cur["height"] - h - 10)
-        self.capture_backdrop()
+        self.capture_backdrop_around(x, y, w, h)
         self.move_glass(x, y)
         self.connect("key-press-event", self._key)
         self.connect("focus-out-event", lambda *_: GLib.timeout_add(80, lambda: (not self.is_active() and

@@ -634,6 +634,13 @@ class GlassWindow(Gtk.Window):
     def capture_backdrop(self, rect=None):
         self.backdrop = capture.screen_backdrop(rect)
 
+    def capture_backdrop_around(self, x, y, w, h):
+        """Capture just what is behind a glass rect at (x, y, w, h) instead of the whole screen:
+        far cheaper on Wayland, where the shell renders and PNG-encodes every captured pixel."""
+        dw, dh = self.get_default_size()            # the window is never smaller than this
+        w, h = max(w, dw - 2 * self.margin), max(h, dh - 2 * self.margin)
+        self.capture_backdrop(capture.backdrop_rect(x, y, w, h))
+
     def _on_state(self, _w, ev):
         maxed = bool(ev.new_window_state & (Gdk.WindowState.MAXIMIZED | Gdk.WindowState.FULLSCREEN))
         if maxed != self._maximized:
