@@ -32,7 +32,7 @@ app, each a single shortcut away.
 | | Utility | What it does | Default shortcut |
 |---|---|---|---|
 | 🔍 | [Command Palette](#command-palette) | Spotlight-style launcher: apps, files, windows, maths, units, commands, emoji, time zones | <kbd>Super</kbd>+<kbd>Alt</kbd>+<kbd>Space</kbd> |
-| 😀 | [Emoji Picker](#emoji-picker) | Search and type emoji, kaomoji and symbols in any app | <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>.</kbd> |
+| 😀 | [Emoji Picker](#emoji-picker) | Search and type emoji, kaomoji and symbols in any app | <kbd>Super</kbd>+<kbd>.</kbd> |
 | 📋 | [Advanced Paste](#advanced-paste) | Paste as plain text, Markdown, JSON, a file, recognised text, transcoded media and 27 more | <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> |
 | 🎨 | [Color Picker](#color-picker) | Magnifying loupe, 18 formats, editor, shades, contrast checks, palette export | <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> |
 | 🔤 | [Text Extractor](#text-extractor) | Select any part of the screen and copy the text in it | <kbd>Super</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> |
@@ -76,7 +76,7 @@ Keys: <kbd>↑</kbd><kbd>↓</kbd> move · <kbd>Enter</kbd> open · <kbd>Ctrl</k
 
 <img src="docs/screenshots/emoji-picker.png" width="45%" alt="Emoji Picker"> <img src="docs/screenshots/emoji-search.png" width="45%" alt="Searching emoji">
 
-Press <kbd>Super</kbd>+<kbd>Ctrl</kbd>+<kbd>.</kbd> anywhere (plain <kbd>Super</kbd>+<kbd>.</kbd> belongs to IBus emoji input), the Linux take on Windows' <kbd>Win</kbd>+<kbd>.</kbd> panel. Type to search more than 1,900 emoji by name **and keyword** ("happy" finds 😀😊🥳), browse by category, or pick from recently used. Press <kbd>Enter</kbd> and the emoji is **typed straight into the app you were using**; your clipboard is put back afterwards.
+Press <kbd>Super</kbd>+<kbd>.</kbd> anywhere, the Linux take on Windows' <kbd>Win</kbd>+<kbd>.</kbd> panel. Type to search more than 1,900 emoji by name **and keyword** ("happy" finds 😀😊🥳), browse by category, or pick from recently used. Press <kbd>Enter</kbd> and the emoji is **typed straight into the app you were using**; your clipboard is put back afterwards.
 
 - Skin tones: choose a default, or right-click any emoji for a one-off tone.
 - <kbd>Tab</kbd> switches to **kaomoji** `(◕‿◕)` `¯\_(ツ)_/¯` and **symbols** `→ ✓ ° ± € ™`.

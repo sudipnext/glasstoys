@@ -15,7 +15,7 @@ from . import APP_NAME, __version__, glass
 from .config import CONFIG_FILE
 from .glass import AppIcon, Segmented, button, card, label, scrolled
 from .modules import base as B
-from .shortcuts import from_event, normalize
+from .shortcuts import from_event, ibus_keys_holding, normalize
 
 ACCENTS = [("#0A84FF", "Blue"), ("#5E5CE6", "Indigo"), ("#BF5AF2", "Purple"), ("#FF375F", "Pink"),
            ("#FF453A", "Red"), ("#FF9F0A", "Orange"), ("#FFD60A", "Yellow"), ("#30D158", "Green"),
@@ -624,15 +624,30 @@ class SettingsWindow(glass.GlassWindow):
         r = row(a.label, a.desc, controls)
         texts = r.get_children()[0]
         texts.pack_start(warn, False, False, 0)
+        # IBus grabs its emoji keys itself, so both would fire; freeing the key is opt-in.
+        free = button("Free this shortcut from IBus", "edit-clear-symbolic", "small",
+                      tooltip="Remove this key from IBus's emoji hotkeys; its other keys stay")
+        free.set_halign(Gtk.Align.START)
+        free.set_no_show_all(True)
+        texts.pack_start(free, False, False, 4)
 
         def update(*_):
             accel = self.app.shortcut_for(m, a)
             clash = self.app.conflicts(accel, skip=f"{m.id}.{a.id}") if accel else None
             warn.set_text(f"Also used by {clash}" if clash else "")
             warn.set_visible(bool(clash))
+            ibus = ibus_keys_holding(accel) if accel else []
+            free.set_visible(bool(ibus))
+            if ibus and clash and not clash.startswith("IBus"):
+                warn.set_text(f"Also used by {clash} and IBus")
             reset.set_visible(normalize(a.default) != accel)
             if not m.enabled:
                 sb.set_tooltip_text(f"{m.name} is off, so this shortcut is inactive")
+
+        def do_free():
+            self.app.free_from_ibus(self.app.shortcut_for(m, a))
+            update()
+        free.connect("clicked", lambda *_: do_free())
 
         def do_reset():
             self.app.set_shortcut(m, a, a.default)

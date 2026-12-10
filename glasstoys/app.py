@@ -17,7 +17,7 @@ from gi.repository import Gdk, GLib, GObject, Gtk
 from . import APP_NAME, __version__, client, glass, gshell, tray
 from .config import Config, ensure_dirs
 from .modules import load_all
-from .shortcuts import ShortcutManager, drop_default_clashes, normalize
+from .shortcuts import ShortcutManager, drop_default_clashes, free_from_ibus, ibus_bindings, normalize
 from .x11 import X11, InputListener, session_is_x11
 
 PKG_PARENT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -202,10 +202,13 @@ class App:
                     if action_id not in user_set:
                         defaults.add(action_id)
         try:
-            # A built-in default that GNOME, IBus or another app already uses would fire both;
-            # leave it unbound (the Shortcuts page shows the clash) rather than double-bind it.
+            # A built-in default that GNOME or another app already uses would fire both; leave
+            # it unbound (the Shortcuts page shows the clash) rather than double-bind it.
+            # IBus clashes are the exception: the default is bound anyway, and the Shortcuts
+            # page offers "Free this shortcut from IBus" (we never change IBus without that click).
             if defaults and self.shortcuts.ok:
-                wanted, skipped = drop_default_clashes(wanted, defaults, self.shortcuts.system_bindings())
+                wanted, skipped = drop_default_clashes(wanted, defaults, self.shortcuts.system_bindings(),
+                                                       allowed=ibus_bindings())
                 for action_id, accel, clash in skipped:
                     if (action_id, accel) not in self._logged_clashes:
                         self._logged_clashes.add((action_id, accel))
@@ -227,6 +230,17 @@ class App:
             if other == accel and f"{m.id}.{a.id}" != skip and m.enabled:
                 return f"{m.name}: {a.label}"
         return self.shortcuts.system_bindings().get(accel)
+
+    def free_from_ibus(self, accel):
+        """Drop `accel` from IBus's emoji hotkeys. Only for an explicit click in Settings."""
+        try:
+            changed = free_from_ibus(accel)
+        except Exception:
+            log("could not change IBus emoji hotkeys:\n" + traceback.format_exc())
+            return False
+        if changed:
+            log(f"removed {normalize(accel)} from IBus {', '.join(changed)} at the user's request")
+        return bool(changed)
 
     # ── autostart ─────────────────────────────────────────────────────
     def update_autostart(self):
